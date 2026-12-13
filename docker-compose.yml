@@ -57,6 +57,8 @@ services:
       DATABASE_URL: postgresql+asyncpg://slotlock:slotlock@postgres:5432/slotlock
       REDIS_URL: redis://redis:6379/0
       JWT_SECRET: dev-secret-change-me
+      HOLD_TTL_MINUTES: "10"
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
     volumes:
       - ./backend:/app
     depends_on:
