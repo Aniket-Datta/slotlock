@@ -41,9 +41,10 @@ pnpm-debug.log*
 pgdata/
 
 # ---- Locust ----
+# Only ignore generated Locust HTML reports in the loadtest dir,
+# never application HTML such as Vite's frontend/index.html entry.
 locust-report*
-*.html
-!docs/**/*.html
+loadtest/*.html
 
 # ---- OS / editor ----
 .DS_Store
