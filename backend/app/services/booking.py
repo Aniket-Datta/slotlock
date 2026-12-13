@@ -5,11 +5,11 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import and_, func, or_, select, text, update
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.models import Event, Seat, SeatStatus
+from app.models import Booking, BookingStatus, Event, Seat, SeatStatus
 
 # Bound the time a hold waits on row locks so a hot seat surfaces as a fast,
 # retryable failure instead of piling up behind a lock.
@@ -50,12 +50,54 @@ class HoldLockTimeoutError(HoldError):
         super().__init__("Timed out acquiring seat locks, please retry")
 
 
+class HoldExpiredError(HoldError):
+    def __init__(self, hold_id: uuid.UUID) -> None:
+        self.hold_id = hold_id
+        super().__init__("Hold has expired; seats can no longer be confirmed")
+
+
+class BookingConflictError(HoldError):
+    def __init__(self, event_id: uuid.UUID) -> None:
+        self.event_id = event_id
+        super().__init__("A confirmed booking already exists for one of these seats")
+
+
+class BookingAccessDeniedError(HoldError):
+    def __init__(self) -> None:
+        super().__init__("You do not have access to this booking")
+
+
 @dataclass(frozen=True)
 class Hold:
     hold_id: uuid.UUID
     event_id: uuid.UUID
     seat_ids: list[uuid.UUID]
     expires_at: datetime
+
+
+@dataclass(frozen=True)
+class BookingView:
+    """Flattened read model for a booking plus its event and seat context."""
+
+    id: uuid.UUID
+    event_id: uuid.UUID
+    seat_id: uuid.UUID
+    user_id: uuid.UUID
+    status: BookingStatus
+    created_at: datetime
+    event_title: str
+    event_starts_at: datetime
+    event_venue: str | None
+    seat_label: str
+    seat_section: str | None
+    seat_row: str | None
+    price_cents: int
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    event_id: uuid.UUID
+    bookings: list[BookingView]
 
 
 def _new_expiry():
@@ -233,3 +275,165 @@ async def get_hold(session: AsyncSession, *, user_id: uuid.UUID, hold_id: uuid.U
     seat_ids = sorted(row[0] for row in rows)
     expires_at = max(row[2] for row in rows)
     return Hold(hold_id=hold_id, event_id=event_id, seat_ids=seat_ids, expires_at=expires_at)
+
+
+def _view_select():
+    """Single joined select backing every booking read (avoids N+1)."""
+    return (
+        select(
+            Booking,
+            Event.title,
+            Event.starts_at,
+            Event.venue,
+            Seat.label,
+            Seat.section,
+            Seat.row,
+            Seat.price_cents,
+        )
+        .join(Event, Event.id == Booking.event_id)
+        .join(Seat, Seat.id == Booking.seat_id)
+    )
+
+
+def _row_to_view(row) -> BookingView:
+    booking = row[0]
+    return BookingView(
+        id=booking.id,
+        event_id=booking.event_id,
+        seat_id=booking.seat_id,
+        user_id=booking.user_id,
+        status=booking.status,
+        created_at=booking.created_at,
+        event_title=row[1],
+        event_starts_at=row[2],
+        event_venue=row[3],
+        seat_label=row[4],
+        seat_section=row[5],
+        seat_row=row[6],
+        price_cents=row[7],
+    )
+
+
+async def confirm_hold(
+    session: AsyncSession, *, user_id: uuid.UUID, hold_id: uuid.UUID
+) -> Confirmation:
+    """Convert the caller's active hold into confirmed bookings.
+
+    Runs inside the caller's transaction: ``SELECT ... FOR UPDATE`` the held seat
+    rows **ordered by id** (consistent lock order avoids deadlocks between
+    concurrent confirmations), verify they are still held by ``user_id`` and not
+    expired, then flip them to ``booked`` and insert one confirmed booking per
+    seat. The partial unique index ``bookings_event_seat_confirmed_key`` is the
+    final backstop: a duplicate confirmed booking is rejected by PostgreSQL even
+    if application logic were wrong.
+
+    Confirming an already-consumed/expired/foreign hold yields
+    :class:`HoldNotFoundError` or :class:`HoldExpiredError` (never a second
+    booking row).
+    """
+    await _bind_timeouts(session)
+
+    lock_stmt = (
+        select(Seat)
+        .where(
+            Seat.hold_id == hold_id,
+            Seat.held_by == user_id,
+            Seat.status == SeatStatus.held,
+        )
+        .order_by(Seat.id)
+        .with_for_update()
+    )
+    try:
+        seats = list((await session.execute(lock_stmt)).scalars().all())
+    except DBAPIError as exc:
+        raise HoldLockTimeoutError from exc
+
+    if not seats:
+        raise HoldNotFoundError(hold_id)
+
+    now = await session.scalar(select(func.clock_timestamp()))
+    if any(seat.held_until is None or seat.held_until <= now for seat in seats):
+        raise HoldExpiredError(hold_id)
+
+    event_id = seats[0].event_id
+    event = await session.get(Event, event_id)
+    if event is None:  # pragma: no cover - FK guarantees the event exists
+        raise EventNotFoundError(event_id)
+
+    for seat in seats:
+        seat.status = SeatStatus.booked
+        seat.held_by = None
+        seat.held_until = None
+        seat.hold_id = None
+        seat.version += 1
+        session.add(
+            Booking(
+                event_id=event_id,
+                seat_id=seat.id,
+                user_id=user_id,
+                status=BookingStatus.confirmed,
+            )
+        )
+
+    try:
+        await session.flush()
+    except IntegrityError as exc:
+        # Safety net fired: a confirmed booking for this seat already exists.
+        raise BookingConflictError(event_id) from exc
+
+    seat_ids = [seat.id for seat in seats]
+    rows = (
+        await session.execute(
+            _view_select()
+            .where(
+                Booking.seat_id.in_(seat_ids),
+                Booking.status == BookingStatus.confirmed,
+                Booking.user_id == user_id,
+            )
+            .order_by(Seat.label)
+        )
+    ).all()
+    return Confirmation(event_id=event_id, bookings=[_row_to_view(row) for row in rows])
+
+
+async def list_user_bookings(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    limit: int,
+    offset: int,
+) -> tuple[int, list[BookingView]]:
+    """Return ``(total, page)`` of a user's bookings, newest first."""
+    total = await session.scalar(
+        select(func.count()).select_from(Booking).where(Booking.user_id == user_id)
+    )
+    rows = (
+        await session.execute(
+            _view_select()
+            .where(Booking.user_id == user_id)
+            .order_by(Booking.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+    ).all()
+    return int(total or 0), [_row_to_view(row) for row in rows]
+
+
+async def get_user_booking(
+    session: AsyncSession,
+    *,
+    booking_id: uuid.UUID,
+    user_id: uuid.UUID,
+    is_admin: bool,
+) -> BookingView | None:
+    """Fetch one booking for its owner (or any admin).
+
+    Returns ``None`` when the booking does not exist; raises
+    :class:`BookingAccessDeniedError` when it exists but belongs to someone else.
+    """
+    row = (await session.execute(_view_select().where(Booking.id == booking_id))).first()
+    if row is None:
+        return None
+    if row[0].user_id != user_id and not is_admin:
+        raise BookingAccessDeniedError
+    return _row_to_view(row)
