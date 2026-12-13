@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, Uuid
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -53,6 +53,13 @@ class Seat(UUIDPKMixin, TimestampMixin, Base):
     held_until: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         default=None,
+    )
+    # Groups the seats reserved by one hold request so a hold can be released or
+    # confirmed as a unit. Null whenever the seat is not actively held.
+    hold_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid,
+        default=None,
+        index=True,
     )
     # Optimistic-locking fallback / future-proofing (bumped on state change).
     version: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
