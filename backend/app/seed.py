@@ -6,8 +6,8 @@ Run inside the backend container (schema must already be migrated):
 
 Re-running is safe: rows are matched by natural keys (user email, event
 ``(organizer_id, title)``, seat ``(event_id, label)``) and only created when
-absent. Password hashing is inlined here on purpose; Phase 2 introduces the
-shared ``app/core/security.py`` and this script will reuse it.
+absent. Password hashing reuses the shared ``app/core/security.py`` helper so
+seeded accounts hash identically to accounts created via ``/auth/register``.
 """
 
 from __future__ import annotations
@@ -15,13 +15,11 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 
-from passlib.context import CryptContext
 from sqlalchemy import select
 
 from app.core.db import dispose_engine, get_session_factory
+from app.core.security import hash_password
 from app.models import Event, Role, Seat, SeatStatus, User
-
-_pwd = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 # Demo seat layout: one section, 5 rows of 10 seats = 50 seats at $25.00.
 _SECTION = "A"
@@ -40,7 +38,7 @@ async def _get_or_create_user(session, email: str, password: str, role: Role) ->
     existing = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
     if existing is not None:
         return existing
-    user = User(email=email, password_hash=_pwd.hash(password), role=role)
+    user = User(email=email, password_hash=hash_password(password), role=role)
     session.add(user)
     await session.flush()
     return user
