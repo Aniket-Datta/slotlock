@@ -11,6 +11,7 @@ from app.api.bookings import router as bookings_router
 from app.api.events import router as events_router
 from app.api.health import router as health_router
 from app.api.holds import router as holds_router
+from app.api.payments import router as payments_router
 from app.core.db import dispose_engine
 
 
@@ -39,6 +40,7 @@ def create_app() -> FastAPI:
     app.include_router(events_router)
     app.include_router(holds_router)
     app.include_router(bookings_router)
+    app.include_router(payments_router)
     return app
 
 
