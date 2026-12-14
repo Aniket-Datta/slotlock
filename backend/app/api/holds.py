@@ -4,8 +4,11 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, HTTPException, status
+from sqlalchemy import select
 
 from app.api.deps import CurrentUser, SessionDep
+from app.models import Seat
+from app.realtime.publisher import publish_events_after_commit
 from app.schemas.hold import HoldCreate, HoldOut, HoldStatusOut, ReleaseOut
 from app.services import booking
 from app.services.booking import (
@@ -15,6 +18,7 @@ from app.services.booking import (
     SeatsNotInEventError,
     SeatsUnavailableError,
 )
+from app.services.realtime import SeatEvent
 
 router = APIRouter(prefix="/holds", tags=["holds"])
 
@@ -62,6 +66,13 @@ async def create_hold(
         )
     except booking.HoldError as exc:
         raise _to_http(exc) from None
+    publish_events_after_commit(
+        session,
+        [
+            SeatEvent("seat.held", hold.event_id, seat_id, "held", hold.hold_id)
+            for seat_id in hold.seat_ids
+        ],
+    )
     return HoldOut(
         hold_id=hold.hold_id,
         event_id=hold.event_id,
@@ -78,6 +89,12 @@ async def release_hold(
         released = await booking.release_hold(session, user_id=current_user.id, hold_id=hold_id)
     except booking.HoldError as exc:
         raise _to_http(exc) from None
+    event_id = await session.scalar(select(Seat.event_id).where(Seat.id == released[0]))
+    if event_id is not None:
+        publish_events_after_commit(
+            session,
+            [SeatEvent("seat.released", event_id, seat_id, "available") for seat_id in released],
+        )
     return ReleaseOut(hold_id=hold_id, released_seat_ids=released)
 
 

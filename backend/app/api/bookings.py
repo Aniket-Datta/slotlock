@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, Query, status
 
 from app.api.deps import CurrentUser, SessionDep
 from app.models import Role
+from app.realtime.publisher import publish_events_after_commit
 from app.schemas.booking import BookingList, BookingOut, ConfirmOut
 from app.services import booking
 from app.services.booking import (
@@ -15,6 +16,7 @@ from app.services.booking import (
     HoldLockTimeoutError,
     HoldNotFoundError,
 )
+from app.services.realtime import SeatEvent
 
 router = APIRouter(prefix="/bookings", tags=["bookings"])
 
@@ -51,6 +53,13 @@ async def confirm_hold(
         confirmation = await booking.confirm_hold(session, user_id=current_user.id, hold_id=hold_id)
     except booking.HoldError as exc:
         raise _to_http(exc) from None
+    publish_events_after_commit(
+        session,
+        [
+            SeatEvent("seat.booked", view.event_id, view.seat_id, "booked")
+            for view in confirmation.bookings
+        ],
+    )
     return ConfirmOut(
         event_id=confirmation.event_id,
         bookings=[BookingOut(**vars(view)) for view in confirmation.bookings],
