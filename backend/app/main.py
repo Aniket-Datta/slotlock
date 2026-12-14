@@ -12,21 +12,36 @@ from app.api.events import router as events_router
 from app.api.health import router as health_router
 from app.api.holds import router as holds_router
 from app.api.payments import router as payments_router
+from app.api.ws import router as ws_router
+from app.core.config import settings
 from app.core.db import dispose_engine
+from app.realtime.manager import manager as realtime_manager
+from app.realtime.publisher import close_publisher, init_publisher
+from app.realtime.subscriber import start_subscriber
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    yield
-    await dispose_engine()
+    init_publisher()
+    subscriber = start_subscriber(realtime_manager)
+    try:
+        yield
+    finally:
+        await subscriber.stop()
+        await close_publisher()
+        await dispose_engine()
 
 
 def create_app() -> FastAPI:
+    expose_docs = settings.app_env != "production"
     app = FastAPI(
         title="SlotLock API",
         version="0.1.0",
         description="Concurrency-safe seat booking platform.",
         lifespan=lifespan,
+        docs_url="/docs" if expose_docs else None,
+        redoc_url="/redoc" if expose_docs else None,
+        openapi_url="/openapi.json" if expose_docs else None,
     )
     app.add_middleware(
         CORSMiddleware,
@@ -41,6 +56,7 @@ def create_app() -> FastAPI:
     app.include_router(holds_router)
     app.include_router(bookings_router)
     app.include_router(payments_router)
+    app.include_router(ws_router)
     return app
 
 

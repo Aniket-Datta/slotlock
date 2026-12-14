@@ -1,0 +1,10 @@
+title = "SlotLock gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Test-only placeholder credentials and fixtures"
+paths = [
+  '''backend/tests/.*''',
+]

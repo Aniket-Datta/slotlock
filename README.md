@@ -12,9 +12,9 @@ A full-stack ticket and slot booking platform built so that **two people can nev
 
 **Live demo:** https://YOUR-APP-URL  _(replace after deploying)_
 **API docs (Swagger):** https://YOUR-API-URL/docs  _(replace after deploying)_
-**Demo login:** `demo@slotlock.dev` / `demo1234`
+**Demo login:** `demo@slotlock.dev` (set `SEED_DEMO_PASSWORD` and run `python -m app.seed` to create it)
 
-> 📌 Build plan: see [`PLAN.md`](./PLAN.md) for the full phase-by-phase development roadmap.
+> 📌 Built in phases — see the roadmap below and the commit history for the delivery sequence.
 > Screenshot or GIF of the seat map goes here.
 
 ---
@@ -209,8 +209,6 @@ slotlock/
 - Waiting room for very high-demand events
 - Refunds and cancellation flow
 - Email confirmations via a queue
-
-See [`PLAN.md`](./PLAN.md) for the phased delivery plan behind this roadmap.
 
 ## License
 

@@ -3,6 +3,21 @@
 .env.*
 !.env.example
 
+# ---- Keys / certificates / credentials (never commit) ----
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+id_rsa*
+id_ed25519*
+.npmrc
+.pypirc
+.aws/
+.docker/
+.kube/
+
 # ---- Python ----
 __pycache__/
 *.py[cod]

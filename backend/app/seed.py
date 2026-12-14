@@ -1,8 +1,11 @@
 """Idempotent demo seed: an organizer, a demo user, one event, and a seat grid.
 
-Run inside the backend container (schema must already be migrated):
+Run inside the backend container (schema must already be migrated) with the demo
+passwords supplied explicitly — they are never hardcoded:
 
-    docker compose exec backend python -m app.seed
+    docker compose exec \
+        -e SEED_ORGANIZER_PASSWORD=... -e SEED_DEMO_PASSWORD=... \
+        backend python -m app.seed
 
 Re-running is safe: rows are matched by natural keys (user email, event
 ``(organizer_id, title)``, seat ``(event_id, label)``) and only created when
@@ -13,10 +16,12 @@ seeded accounts hash identically to accounts created via ``/auth/register``.
 from __future__ import annotations
 
 import asyncio
+import os
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 
+from app.core.config import settings
 from app.core.db import dispose_engine, get_session_factory
 from app.core.security import hash_password
 from app.models import Event, Role, Seat, SeatStatus, User
@@ -28,10 +33,15 @@ _SEATS_PER_ROW = 10
 _PRICE_CENTS = 2500
 
 ORGANIZER_EMAIL = "organizer@slotlock.dev"
-ORGANIZER_PASSWORD = "organizer1234"  # noqa: S105 - demo-only credential
 DEMO_EMAIL = "demo@slotlock.dev"
-DEMO_PASSWORD = "demo1234"  # noqa: S105 - demo-only credential
 EVENT_TITLE = "SlotLock Launch Night"
+
+
+def _required_env(name: str) -> str:
+    value = os.environ.get(name)
+    if not value:
+        raise SystemExit(f"{name} must be set to run the demo seed.")
+    return value
 
 
 async def _get_or_create_user(session, email: str, password: str, role: Role) -> User:
@@ -79,13 +89,18 @@ def _build_seats(event: Event) -> list[Seat]:
 
 
 async def seed() -> None:
+    if settings.app_env not in {"development", "test"}:
+        raise SystemExit("Demo seeding is disabled outside development/test.")
+    organizer_password = _required_env("SEED_ORGANIZER_PASSWORD")
+    demo_password = _required_env("SEED_DEMO_PASSWORD")
+
     session_factory = get_session_factory()
     async with session_factory() as session:
         async with session.begin():
             organizer = await _get_or_create_user(
-                session, ORGANIZER_EMAIL, ORGANIZER_PASSWORD, Role.organizer
+                session, ORGANIZER_EMAIL, organizer_password, Role.organizer
             )
-            await _get_or_create_user(session, DEMO_EMAIL, DEMO_PASSWORD, Role.user)
+            await _get_or_create_user(session, DEMO_EMAIL, demo_password, Role.user)
             event, created = await _get_or_create_event(session, organizer)
             if created:
                 session.add_all(_build_seats(event))
