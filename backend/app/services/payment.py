@@ -70,15 +70,19 @@ async def create_checkout(
         select(Payment).where(Payment.idempotency_key == idempotency_key)
     )
     if payment is None:
-        payment = Payment(
-            idempotency_key=idempotency_key,
-            amount_cents=amount_cents,
-            currency=_CURRENCY,
-            status=PaymentStatus.pending,
-        )
-        session.add(payment)
         try:
-            await session.flush()
+            # A concurrent request with the same key can win the unique insert.
+            # The savepoint rolls back only this failed insert so the outer
+            # transaction stays usable and we can reuse the winner's row.
+            async with session.begin_nested():
+                payment = Payment(
+                    idempotency_key=idempotency_key,
+                    amount_cents=amount_cents,
+                    currency=_CURRENCY,
+                    status=PaymentStatus.pending,
+                )
+                session.add(payment)
+                await session.flush()
         except IntegrityError:
             payment = await session.scalar(
                 select(Payment).where(Payment.idempotency_key == idempotency_key)
@@ -141,9 +145,12 @@ async def handle_webhook_event(
     if payment is None:
         return WebhookResult(status="unknown_payment")
 
-    payment.stripe_event_id = event_id
     try:
-        await session.flush()
+        # Savepoint so a concurrent delivery of the same event (unique
+        # stripe_event_id) rolls back only this write, not the transaction.
+        async with session.begin_nested():
+            payment.stripe_event_id = event_id
+            await session.flush()
     except IntegrityError:
         return WebhookResult(status="duplicate")
 

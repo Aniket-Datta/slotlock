@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import hmac
 import json
@@ -351,3 +352,50 @@ async def test_webhook_payment_failed_marks_failed(async_client: httpx.AsyncClie
     assert resp.json()["status"] == "failed"
     payment = await _get_payment(checkout.json()["payment_id"])
     assert payment.status.value == "failed"
+
+
+async def test_concurrent_checkout_same_key_single_payment(
+    async_client: httpx.AsyncClient, stripe_stub
+):
+    ctx = await _setup_hold(async_client, seat_count=2)
+    key = f"key-{uuid.uuid4().hex}"
+    responses = await asyncio.gather(
+        *[_checkout(async_client, ctx["buyer"], ctx["hold_id"], key) for _ in range(5)]
+    )
+    assert [resp.status_code for resp in responses] == [201] * 5, [resp.text for resp in responses]
+    assert len({resp.json()["payment_intent_id"] for resp in responses}) == 1
+    assert len({resp.json()["payment_id"] for resp in responses}) == 1
+    factory = get_session_factory()
+    async with factory() as session:
+        count = await session.scalar(
+            select(func.count()).select_from(Payment).where(Payment.idempotency_key == key)
+        )
+    assert count == 1
+
+
+async def test_concurrent_duplicate_webhook_single_booking(
+    async_client: httpx.AsyncClient, stripe_stub
+):
+    ctx = await _setup_hold(async_client, seat_count=2)
+    checkout = await _checkout(
+        async_client, ctx["buyer"], ctx["hold_id"], f"key-{uuid.uuid4().hex}"
+    )
+    pi_id = checkout.json()["payment_intent_id"]
+    metadata = {
+        "hold_id": ctx["hold_id"],
+        "user_id": ctx["user_id"],
+        "event_id": ctx["event_id"],
+        "seat_ids": ",".join(ctx["seat_ids"]),
+    }
+    payload = _event(pi_id, metadata=metadata, event_id=f"evt_{uuid.uuid4().hex}")
+    responses = await asyncio.gather(*[_post_webhook(async_client, payload) for _ in range(5)])
+    assert [resp.status_code for resp in responses] == [200] * 5, [resp.text for resp in responses]
+    assert all(
+        resp.json()["status"] in {"succeeded", "duplicate", "already_succeeded"}
+        for resp in responses
+    )
+    assert any(resp.json()["status"] == "succeeded" for resp in responses)
+    assert await _confirmed_count(ctx["event_id"], ctx["seat_ids"]) == 2
+    payment = await _get_payment(checkout.json()["payment_id"])
+    assert payment.status.value == "succeeded"
+    assert payment.stripe_event_id is not None

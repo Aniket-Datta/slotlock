@@ -19,7 +19,7 @@ from app.models import (
     User,
 )
 from app.services.expiry import release_expired_holds
-from app.services.realtime import SEAT_EVENTS_CHANNEL, RedisSeatPublisher, SeatEvent
+from app.services.realtime import RedisSeatPublisher, SeatEvent, channel_for_event
 from app.services.reconcile import reconcile_pending_payments
 from app.worker.runner import sweep_once
 
@@ -206,7 +206,9 @@ async def test_publisher_publishes_one_message_per_event():
     await publisher.publish_many(events)
     await publisher.aclose()
 
-    assert [channel for channel, _ in client.published] == [SEAT_EVENTS_CHANNEL] * 2
+    assert [channel for channel, _ in client.published] == [
+        channel_for_event(event.event_id) for event in events
+    ]
     assert client.closed is True
 
 
