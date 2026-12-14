@@ -5,12 +5,14 @@ const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 export class ApiError extends Error {
   status: number;
   detail: string;
+  body: unknown;
 
-  constructor(status: number, detail: string) {
+  constructor(status: number, detail: string, body: unknown = null) {
     super(detail);
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.body = body;
   }
 }
 
@@ -19,12 +21,22 @@ type RequestOptions = Omit<RequestInit, "body"> & {
   auth?: boolean;
 };
 
-async function parseDetail(response: Response): Promise<string> {
+async function readBody(response: Response): Promise<unknown> {
   try {
-    const data = (await response.json()) as { detail?: unknown };
-    if (typeof data.detail === "string") return data.detail;
+    return await response.json();
   } catch {
-    return response.statusText || `Request failed (${response.status})`;
+    return null;
+  }
+}
+
+function errorMessage(body: unknown, response: Response): string {
+  if (body && typeof body === "object" && "detail" in body) {
+    const detail = (body as { detail: unknown }).detail;
+    if (typeof detail === "string") return detail;
+    if (detail && typeof detail === "object" && "message" in detail) {
+      const message = (detail as { message: unknown }).message;
+      if (typeof message === "string") return message;
+    }
   }
   return response.statusText || `Request failed (${response.status})`;
 }
@@ -47,15 +59,17 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     notifyAuthCleared();
   }
 
-  if (!response.ok) {
-    throw new ApiError(response.status, await parseDetail(response));
-  }
-
   if (response.status === 204) {
     return undefined as T;
   }
 
-  return (await response.json()) as T;
+  const payload = await readBody(response);
+
+  if (!response.ok) {
+    throw new ApiError(response.status, errorMessage(payload, response), payload);
+  }
+
+  return payload as T;
 }
 
 export function apiGet<T>(path: string, options?: RequestOptions): Promise<T> {
